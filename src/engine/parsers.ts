@@ -16,6 +16,7 @@ import type {
   RateDataset,
   RateStage,
   RawTableData,
+  SymmetricDataset,
 } from '../types/electrochem';
 import {
   DEFAULT_IMPORT_UNITS,
@@ -24,8 +25,10 @@ import {
   detectImpedanceUnit,
   detectMassMgFromPreamble,
   detectScanRateMvSFromPreamble,
+  detectTimeUnit,
   detectVoltageUnit,
   isAbsoluteCapacityUnit,
+  parseTimeToHours,
   toStandardCapacityMahG,
   toStandardCurrent,
   toStandardImpedanceOhm,
@@ -486,6 +489,7 @@ export function autoDetectMapping(
     cycle: findColumnIndex(headers, [/^(cycle|cyc|循环|圈号?|cycle\s*index|cycle\s*no)/i, /循环|圈/i]),
     voltage: findColumnIndex(headers, [/^(voltage|volt|ewe|potential|电压)/i, /voltage|电压|potential|\bV\b/i]),
     current: findColumnIndex(headers, [/^(current|curr|电流|\bi\/)/i, /current|电流/i]),
+    time: findColumnIndex(headers, [/^(time|test\s*time|elapsed|总时间|时间|时长)/i, /time|时间|时长|\bt\s*\(/i]),
     chargeCap,
     dischargeCap,
     capacity: findColumnIndex(
@@ -551,6 +555,12 @@ export function autoDetectMapping(
     if (mapping.zRe !== null && mapping.zIm !== null && mapping.zRe === mapping.zIm) {
       hasCollision = true;
     }
+  } else if (plotType === 'symmetric') {
+    if (mapping.time === null) missingRequired.push('时间 (Time)');
+    if (mapping.voltage === null) missingRequired.push('电压 (Voltage)');
+    if (mapping.time !== null && mapping.voltage !== null && mapping.time === mapping.voltage) {
+      hasCollision = true;
+    }
   }
 
   const getUnit = (idx: number | null) =>
@@ -562,6 +572,7 @@ export function autoDetectMapping(
     capacity: capColIdx !== null ? detectCapacityUnit(headers[capColIdx] ?? '', getUnit(capColIdx)) : 'mAh/g',
     current: mapping.current !== null ? detectCurrentUnit(headers[mapping.current] ?? '', getUnit(mapping.current)) : 'A/g',
     impedance: mapping.zRe !== null ? detectImpedanceUnit(headers[mapping.zRe] ?? '', getUnit(mapping.zRe)) : 'ohm',
+    time: mapping.time !== null ? detectTimeUnit(headers[mapping.time] ?? '', getUnit(mapping.time)) : 'h',
     massMg: detectMassMgFromPreamble(meta?.preambleText),
   };
 
@@ -1100,6 +1111,31 @@ export function buildEisFromTable(
   if (allHaveFreq) {
     points.sort((a, b) => (b.freqHz ?? 0) - (a.freqHz ?? 0));
   }
+
+  return {
+    sourceName: table.fileName,
+    isDemo: false,
+    series: [{ id: nextImportId(), name, points }],
+  };
+}
+
+/** 解析对称电池时间-电压 (V-t) 表格，支持 h / min / s 以及 HH:MM:SS 时长格式 */
+export function buildSymmetricFromTable(
+  table: RawTableData,
+  mapping: ColumnMapping,
+  units: ImportUnitConfig = DEFAULT_IMPORT_UNITS
+): SymmetricDataset {
+  const name = table.fileName.replace(/\.[^.]+$/, '');
+  const points = table.rows
+    .map((row) => {
+      const timeH = mapping.time !== null ? parseTimeToHours(row[mapping.time], units.time) : NaN;
+      const voltageV = mapping.voltage !== null ? toStandardVoltageV(toNum(row[mapping.voltage]), units.voltage) : NaN;
+      if (!Number.isFinite(timeH) || !Number.isFinite(voltageV)) return null;
+      return { timeH, voltageV };
+    })
+    .filter((p): p is NonNullable<typeof p> => p !== null);
+
+  points.sort((a, b) => a.timeH - b.timeH);
 
   return {
     sourceName: table.fileName,

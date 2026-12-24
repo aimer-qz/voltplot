@@ -1,5 +1,6 @@
 import type {
   AlgoConfig,
+  CvBValueFit,
   CvDataset,
   CyclingDataset,
   DqDvCycleResult,
@@ -13,7 +14,9 @@ import type {
   RateDataset,
   RenderedSvgResult,
   SeriesStyle,
+  SymmetricDataset,
 } from '../types/electrochem';
+import { computeCvBValue } from './electrochem';
 import { formatTickValue, lttbDownsample, minMax, niceTicks, type NiceTickResult } from './math';
 
 export const MM_TO_PX = 96 / 25.4;
@@ -420,6 +423,8 @@ export interface RenderPlotParams {
   rate: RateDataset;
   cv: CvDataset;
   eis: EisDataset;
+  symmetric: SymmetricDataset;
+  cvBValue?: { ox: CvBValueFit | null; red: CvBValueFit | null };
   style: PlotStyleConfig;
   algo: AlgoConfig;
   seriesStyles: SeriesStyle[];
@@ -900,6 +905,255 @@ export function renderPlotSvg(params: RenderPlotParams): RenderedSvgResult {
       }
     }
     dataMarkup = layers.join('');
+
+    // CV 多扫速动力学 b 值拟合插图（置于左下空白区，避开高电位氧化还原主峰）
+    if (algo.cvShowBValueInset && activeSeries.length >= 3 && plotRect.width > 120 && plotRect.height > 90) {
+      const bFit = params.cvBValue ?? computeCvBValue(params.cv, seriesStyles);
+      const fits = [bFit.ox, bFit.red].filter((f): f is CvBValueFit => f !== null);
+      if (fits.length > 0) {
+        const allPts = fits.flatMap((f) => f.points);
+        const [lvMin, lvMax] = minMax(allPts.map((p) => p.logV));
+        const [liMin, liMax] = minMax(allPts.map((p) => p.logI));
+        const lxSpan = Math.max(0.15, lvMax - lvMin);
+        const lySpan = Math.max(0.15, liMax - liMin);
+        const xMinI = lvMin - lxSpan * 0.16;
+        const xMaxI = lvMax + lxSpan * 0.16;
+        const yMinI = liMin - lySpan * 0.18;
+        const yMaxI = liMax + lySpan * 0.34;
+
+        const iw = plotRect.width * 0.32;
+        const ih = plotRect.height * 0.31;
+        const ix = plotRect.x + Math.max(10, tickPx * 1.4);
+        const iy = plotRect.y + plotRect.height - ih - Math.max(11, tickPx * 1.5);
+        const iMapX = (v: number) => ix + ((v - xMinI) / (xMaxI - xMinI)) * iw;
+        const iMapY = (v: number) => iy + ih - ((v - yMinI) / (yMaxI - yMinI)) * ih;
+        const iFont = Math.max(4.6, style.tickLabelSizePt * 0.64) * PT_TO_PX;
+
+        const parts: string[] = [];
+        parts.push(`<g id="cv-bvalue-inset">`);
+        parts.push(
+          `<rect x="${ix.toFixed(2)}" y="${iy.toFixed(2)}" width="${iw.toFixed(2)}" height="${ih.toFixed(2)}" fill="#FFFFFF" fill-opacity="0.96" stroke="#334155" stroke-width="0.65" />`
+        );
+        parts.push(
+          `<clipPath id="cv-bval-clip"><rect x="${ix.toFixed(2)}" y="${iy.toFixed(2)}" width="${iw.toFixed(2)}" height="${ih.toFixed(2)}" /></clipPath>`
+        );
+        parts.push(`<g clip-path="url(#cv-bval-clip)">`);
+        fits.forEach((f, idx) => {
+          const col = idx === 0 ? '#DC2626' : '#2563EB';
+          const dash = f.polarity === 'red' ? '2.5,1.8' : '';
+          const lx1 = lvMin - lxSpan * 0.08;
+          const lx2 = lvMax + lxSpan * 0.08;
+          parts.push(
+            `<line x1="${iMapX(lx1).toFixed(2)}" y1="${iMapY(f.b * lx1 + f.intercept).toFixed(2)}" x2="${iMapX(lx2).toFixed(2)}" y2="${iMapY(f.b * lx2 + f.intercept).toFixed(2)}" stroke="${col}" stroke-width="0.9"${dash ? ` stroke-dasharray="${dash}"` : ''} />`
+          );
+          for (const pt of f.points) {
+            parts.push(
+              renderMarker(f.polarity === 'ox' ? 'circle' : 'square', iMapX(pt.logV), iMapY(pt.logI), 1.5, col, 0.7)
+            );
+          }
+        });
+        parts.push('</g>');
+
+        // 左上 b 值文本标签（使用真实下标渲染）
+        let labelY = iy + iFont * 1.15;
+        if (bFit.ox) {
+          parts.push(
+            `<text x="${(ix + 3.5).toFixed(2)}" y="${labelY.toFixed(2)}" font-family="${fontFamily}" font-size="${iFont.toFixed(2)}" font-weight="600" fill="#DC2626">b<tspan baseline-shift="sub" font-size="72%">ox</tspan> = ${bFit.ox.b.toFixed(2)} (R<tspan baseline-shift="super" font-size="72%">2</tspan>=${bFit.ox.r2.toFixed(2)})</text>`
+          );
+          labelY += iFont * 1.2;
+        }
+        if (bFit.red) {
+          parts.push(
+            `<text x="${(ix + 3.5).toFixed(2)}" y="${labelY.toFixed(2)}" font-family="${fontFamily}" font-size="${iFont.toFixed(2)}" font-weight="600" fill="#2563EB">b<tspan baseline-shift="sub" font-size="72%">red</tspan> = ${bFit.red.b.toFixed(2)} (R<tspan baseline-shift="super" font-size="72%">2</tspan>=${bFit.red.r2.toFixed(2)})</text>`
+          );
+        }
+        // 简明轴标
+        parts.push(
+          `<text x="${(ix + iw / 2).toFixed(2)}" y="${(iy + ih + iFont * 1.05).toFixed(2)}" text-anchor="middle" font-family="${fontFamily}" font-size="${iFont.toFixed(2)}" fill="#475569">log(v / mV s⁻¹)</text>`
+        );
+        parts.push(
+          `<text x="${(ix - iFont * 0.45).toFixed(2)}" y="${(iy + ih / 2).toFixed(2)}" text-anchor="middle" font-family="${fontFamily}" font-size="${iFont.toFixed(2)}" fill="#475569" transform="rotate(-90 ${(ix - iFont * 0.45).toFixed(2)} ${(iy + ih / 2).toFixed(2)})">log(|i|)</text>`
+        );
+        parts.push('</g>');
+        extraOverlayMarkup = parts.join('');
+      }
+    }
+  } else if (plotType === 'symmetric') {
+    const activeSeries = params.symmetric.series.filter((s) => getStyle(s.id).visible);
+    const xVals: number[] = [];
+    const yVals: number[] = [];
+    for (const s of activeSeries) {
+      for (const p of s.points) {
+        xVals.push(p.timeH);
+        yVals.push(p.voltageV);
+      }
+    }
+    const [rawX0, rawX1] = getBounds(xVals.length ? xVals : [0, 1000], style.xAxis.min, style.xAxis.max, 0.01);
+    const [dataYMin, dataYMax] = yVals.length ? minMax(yVals) : [-0.1, 0.1];
+    const absYMax = Math.max(0.02, Math.abs(dataYMin), Math.abs(dataYMax));
+    const autoYMin = style.yAxis.min !== null ? style.yAxis.min : algo.symShowInsets ? -absYMax * 1.65 : -absYMax * 1.18;
+    // 开启双放大插图时，在主图顶部预留清晰净空，确保方波曲线不与插图打架
+    const autoYMax =
+      style.yAxis.max !== null
+        ? style.yAxis.max
+        : algo.symShowInsets
+          ? absYMax * 2.15
+          : absYMax * 1.18;
+
+    xTicks = niceTicks(rawX0, rawX1, xTickTarget, {
+      lockMin: style.xAxis.min !== null,
+      lockMax: style.xAxis.max !== null || (xVals.length > 0 && rawX1 <= 1020),
+    });
+    yTicks = niceTicks(autoYMin, autoYMax, yTickTarget, {
+      lockMin: style.yAxis.min !== null,
+      lockMax: style.yAxis.max !== null,
+    });
+
+    const mapX = (v: number) => plotRect.x + ((v - xTicks.min) / (xTicks.max - xTicks.min)) * plotRect.width;
+    const mapY = (v: number) => plotRect.y + plotRect.height - ((v - yTicks.min) / (yTicks.max - yTicks.min)) * plotRect.height;
+
+    const layers: string[] = [];
+
+    // 保留对称电池高频方波上下包络的 min-max 桶降采样
+    const downsampleEnvelope = (pts: { timeH: number; voltageV: number }[], maxBuckets = 900): Point2D[] => {
+      if (pts.length <= maxBuckets * 2) return pts.map((p) => ({ x: p.timeH, y: p.voltageV }));
+      const bucketSize = pts.length / maxBuckets;
+      const out: Point2D[] = [];
+      for (let b = 0; b < maxBuckets; b++) {
+        const s0 = Math.floor(b * bucketSize);
+        const s1 = Math.min(pts.length, Math.floor((b + 1) * bucketSize));
+        if (s1 <= s0) continue;
+        let minP = pts[s0];
+        let maxP = pts[s0];
+        for (let i = s0 + 1; i < s1; i++) {
+          if (pts[i].voltageV < minP.voltageV) minP = pts[i];
+          if (pts[i].voltageV > maxP.voltageV) maxP = pts[i];
+        }
+        if (minP.timeH <= maxP.timeH) {
+          out.push({ x: minP.timeH, y: minP.voltageV });
+          if (maxP !== minP) out.push({ x: maxP.timeH, y: maxP.voltageV });
+        } else {
+          out.push({ x: maxP.timeH, y: maxP.voltageV });
+          out.push({ x: minP.timeH, y: minP.voltageV });
+        }
+      }
+      return out;
+    };
+
+    const spanH = Math.max(1, Math.min(200, algo.symInsetSpanH || 10));
+    const insetWindows = algo.symShowInsets
+      ? [
+          { id: 'sym-inset-1', start: algo.symInset1StartH, end: algo.symInset1StartH + spanH, color: '#3B82F6' },
+          { id: 'sym-inset-2', start: algo.symInset2StartH, end: algo.symInset2StartH + spanH, color: '#10B981' },
+        ]
+      : [];
+
+    // 主图高亮放大时窗框
+    for (const win of insetWindows) {
+      const wx1 = mapX(win.start);
+      const wx2 = mapX(win.end);
+      const wyTop = mapY(absYMax * 1.12);
+      const wyBot = mapY(-absYMax * 1.12);
+      if (wx2 > plotRect.x && wx1 < plotRect.x + plotRect.width) {
+        layers.push(
+          `<rect x="${Math.max(plotRect.x, wx1).toFixed(2)}" y="${wyTop.toFixed(2)}" width="${Math.max(2, Math.min(plotRect.x + plotRect.width, wx2) - Math.max(plotRect.x, wx1)).toFixed(2)}" height="${Math.max(4, wyBot - wyTop).toFixed(2)}" fill="${win.color}" fill-opacity="0.10" stroke="${win.color}" stroke-width="0.6" stroke-dasharray="2.5,2" />`
+        );
+      }
+    }
+
+    if (algo.symShowZeroLine && yTicks.min < 0 && yTicks.max > 0) {
+      const yZero = mapY(0);
+      layers.push(
+        `<line x1="${plotRect.x.toFixed(2)}" y1="${yZero.toFixed(2)}" x2="${(plotRect.x + plotRect.width).toFixed(2)}" y2="${yZero.toFixed(2)}" stroke="#94A3B8" stroke-width="0.6" stroke-dasharray="3,2.5" />`
+      );
+    }
+
+    for (const s of activeSeries) {
+      const st = getStyle(s.id);
+      const sw = Math.max(0.55, st.lineWidthPt * PT_TO_PX * 0.68);
+      const dash = getStrokeDash(st.lineStyle, sw);
+      const envPts = downsampleEnvelope(s.points, 750);
+      layers.push(
+        `<path d="${buildLinePath(envPts, mapX, mapY)}" fill="none" stroke="${sanitizeColor(st.color)}" stroke-width="${sw.toFixed(2)}"${dash ? ` stroke-dasharray="${dash}"` : ''} stroke-linejoin="round" />`
+      );
+      legendItems.push({
+        label: st.name,
+        color: st.color,
+        lineStyle: st.lineStyle,
+        lineWidthPx: st.lineWidthPt * PT_TO_PX,
+        marker: 'none',
+        markerSizePx: 0,
+        showLine: true,
+      });
+    }
+    dataMarkup = layers.join('');
+
+    // 顶部并排双局部放大插图（使用原始未降采样点集，波形清晰锐利）
+    if (insetWindows.length > 0 && activeSeries.length > 0 && plotRect.width > 140 && plotRect.height > 90) {
+      const gap = 10;
+      const sidePad = 8;
+      const iw = (plotRect.width - sidePad * 2 - gap) / 2;
+      const ih = plotRect.height * 0.30;
+      const iy = plotRect.y + 12;
+      const iFont = Math.max(4.6, style.tickLabelSizePt * 0.64) * PT_TO_PX;
+      const insetParts: string[] = [];
+
+      insetWindows.forEach((win, wIdx) => {
+        const ix = plotRect.x + sidePad + wIdx * (iw + gap);
+        const winYVals: number[] = [];
+        for (const s of activeSeries) {
+          for (const p of s.points) {
+            if (p.timeH >= win.start && p.timeH <= win.end) {
+              winYVals.push(p.voltageV);
+            }
+          }
+        }
+        const localAbs = winYVals.length ? Math.max(0.015, ...winYVals.map(Math.abs)) : absYMax;
+        const itx = niceTicks(win.start, win.end, 3, { lockMin: true, lockMax: true, minorDivisions: 2 });
+        const ity = niceTicks(-localAbs * 1.18, localAbs * 1.18, 3, { minorDivisions: 2 });
+        const iMapX = (v: number) => ix + ((v - itx.min) / Math.max(1e-6, itx.max - itx.min)) * iw;
+        const iMapY = (v: number) => iy + ih - ((v - ity.min) / Math.max(1e-6, ity.max - ity.min)) * ih;
+
+        insetParts.push(`<g id="${win.id}">`);
+        insetParts.push(
+          `<rect x="${ix.toFixed(2)}" y="${iy.toFixed(2)}" width="${iw.toFixed(2)}" height="${ih.toFixed(2)}" fill="#FFFFFF" stroke="${win.color}" stroke-width="0.75" />`
+        );
+        insetParts.push(
+          `<clipPath id="${win.id}-clip"><rect x="${ix.toFixed(2)}" y="${iy.toFixed(2)}" width="${iw.toFixed(2)}" height="${ih.toFixed(2)}" /></clipPath>`
+        );
+        insetParts.push(`<g clip-path="url(#${win.id}-clip)">`);
+        if (ity.min < 0 && ity.max > 0) {
+          insetParts.push(
+            `<line x1="${ix.toFixed(2)}" y1="${iMapY(0).toFixed(2)}" x2="${(ix + iw).toFixed(2)}" y2="${iMapY(0).toFixed(2)}" stroke="#CBD5E1" stroke-width="0.5" stroke-dasharray="2,2" />`
+          );
+        }
+        for (const s of activeSeries) {
+          const st = getStyle(s.id);
+          const slicePts = s.points
+            .filter((p) => p.timeH >= win.start - 0.5 && p.timeH <= win.end + 0.5)
+            .map((p) => ({ x: p.timeH, y: p.voltageV }));
+          if (slicePts.length > 1) {
+            const dash = getStrokeDash(st.lineStyle, 0.9);
+            insetParts.push(
+              `<path d="${buildLinePath(slicePts, iMapX, iMapY)}" fill="none" stroke="${sanitizeColor(st.color)}" stroke-width="0.9"${dash ? ` stroke-dasharray="${dash}"` : ''} />`
+            );
+          }
+        }
+        insetParts.push('</g>');
+        insetParts.push(
+          `<text x="${(ix + 4).toFixed(2)}" y="${(iy - 2.2).toFixed(2)}" font-family="${fontFamily}" font-size="${iFont.toFixed(2)}" font-weight="600" fill="${win.color}">${win.start}–${win.end} h</text>`
+        );
+        insetParts.push(
+          `<text x="${ix.toFixed(2)}" y="${(iy + ih + iFont * 1.05).toFixed(2)}" text-anchor="start" font-family="${fontFamily}" font-size="${iFont.toFixed(2)}" fill="#475569">${win.start}</text>`
+        );
+        insetParts.push(
+          `<text x="${(ix + iw).toFixed(2)}" y="${(iy + ih + iFont * 1.05).toFixed(2)}" text-anchor="end" font-family="${fontFamily}" font-size="${iFont.toFixed(2)}" fill="#475569">${win.end} h</text>`
+        );
+        insetParts.push('</g>');
+      });
+
+      extraOverlayMarkup = insetParts.join('');
+    }
   } else if (plotType === 'eis') {
     const activeSeries = params.eis.series.filter((s) => getStyle(s.id).visible);
     const xVals: number[] = [];

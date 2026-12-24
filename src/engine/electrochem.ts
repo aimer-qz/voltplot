@@ -1,5 +1,6 @@
 import type {
   AlgoConfig,
+  CvBValueFit,
   CvDataset,
   CyclingDataset,
   DqDvCycleResult,
@@ -13,6 +14,7 @@ import type {
   Point2D,
   RateDataset,
   SeriesStyle,
+  SymmetricDataset,
 } from '../types/electrochem';
 import { detectPeaks, minMax, resampleMonotonic, savitzkyGolayDerivative } from './math';
 
@@ -465,7 +467,133 @@ export function computeEisMetrics(
   };
 }
 
-/** 计算 CV 各扫速主氧化/还原峰 */
+/** 对多扫速 CV 曲线主峰电流做 log10(|i_p|) = b * log10(v) + c 最小二乘动力学拟合 */
+export function computeCvBValue(
+  dataset: CvDataset,
+  styles: SeriesStyle[]
+): { ox: CvBValueFit | null; red: CvBValueFit | null } {
+  const oxPts: { logV: number; logI: number; scanRateMvS: number; peakCurrent: number }[] = [];
+  const redPts: { logV: number; logI: number; scanRateMvS: number; peakCurrent: number }[] = [];
+
+  for (const s of dataset.series) {
+    const st = styles.find((x) => x.id === s.id);
+    if (st && !st.visible) continue;
+    if (!Number.isFinite(s.scanRateMvS) || s.scanRateMvS <= 0 || s.points.length < 5) continue;
+
+    const xs = s.points.map((p) => p.x);
+    const ys = s.points.map((p) => p.y);
+    const oxPeaks = detectPeaks(xs, ys, 'positive', 0.12);
+    const redPeaks = detectPeaks(xs, ys, 'negative', 0.12);
+    const logV = Math.log10(s.scanRateMvS);
+
+    if (oxPeaks.length > 0 && oxPeaks[0].y > 1e-9) {
+      oxPts.push({ logV, logI: Math.log10(oxPeaks[0].y), scanRateMvS: s.scanRateMvS, peakCurrent: oxPeaks[0].y });
+    }
+    if (redPeaks.length > 0 && Math.abs(redPeaks[0].y) > 1e-9) {
+      const absI = Math.abs(redPeaks[0].y);
+      redPts.push({ logV, logI: Math.log10(absI), scanRateMvS: s.scanRateMvS, peakCurrent: absI });
+    }
+  }
+
+  const fitLine = (
+    polarity: 'ox' | 'red',
+    pts: { logV: number; logI: number; scanRateMvS: number; peakCurrent: number }[]
+  ): CvBValueFit | null => {
+    if (pts.length < 3) return null;
+    const distinctV = new Set(pts.map((p) => p.scanRateMvS.toFixed(6)));
+    if (distinctV.size < 2) return null;
+
+    const n = pts.length;
+    const meanX = pts.reduce((a, p) => a + p.logV, 0) / n;
+    const meanY = pts.reduce((a, p) => a + p.logI, 0) / n;
+    let sxx = 0;
+    let sxy = 0;
+    let syy = 0;
+    for (const p of pts) {
+      const dx = p.logV - meanX;
+      const dy = p.logI - meanY;
+      sxx += dx * dx;
+      sxy += dx * dy;
+      syy += dy * dy;
+    }
+    if (sxx <= 1e-12) return null;
+    const b = sxy / sxx;
+    const intercept = meanY - b * meanX;
+    let sse = 0;
+    for (const p of pts) {
+      const pred = b * p.logV + intercept;
+      const err = p.logI - pred;
+      sse += err * err;
+    }
+    const r2 = syy > 1e-12 ? Math.max(0, Math.min(1, 1 - sse / syy)) : 1;
+    return {
+      polarity,
+      b,
+      intercept,
+      r2,
+      points: [...pts].sort((a, c) => a.logV - c.logV),
+    };
+  };
+
+  return {
+    ox: fitLine('ox', oxPts),
+    red: fitLine('red', redPts),
+  };
+}
+
+/** 计算对称电池 V-t 过电位长循环关键指标（总时长 / 早期与后期过电位） */
+export function computeSymmetricMetrics(
+  dataset: SymmetricDataset,
+  styles: SeriesStyle[]
+): MetricsSummary {
+  const items: MetricItem[] = [];
+  const mdRows: string[] = [
+    '| 样品 | 循环时长 (h) | 早期过电位 (mV) | 后期过电位 (mV) |',
+    '| --- | ---: | ---: | ---: |',
+  ];
+
+  const quantile = (arr: number[], q: number) => {
+    if (arr.length === 0) return NaN;
+    const sorted = [...arr].sort((a, b) => a - b);
+    const pos = Math.max(0, Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * q)));
+    return sorted[pos];
+  };
+
+  for (const s of dataset.series) {
+    const st = styles.find((x) => x.id === s.id);
+    if (st && !st.visible) continue;
+    if (s.points.length < 4) continue;
+    const displayName = st?.name ?? s.name;
+
+    const [tMin, tMax] = minMax(s.points.map((p) => p.timeH));
+    const span = Math.max(0, tMax - tMin);
+    const earlyEnd = tMin + span * 0.15;
+    const lateStart = tMax - span * 0.2;
+
+    const earlyAbs = s.points.filter((p) => p.timeH <= earlyEnd).map((p) => Math.abs(p.voltageV) * 1000);
+    const lateAbs = s.points.filter((p) => p.timeH >= lateStart).map((p) => Math.abs(p.voltageV) * 1000);
+    const earlyMv = quantile(earlyAbs, 0.85);
+    const lateMv = quantile(lateAbs, 0.85);
+
+    const fmt = (v: number, digits = 1) => (Number.isFinite(v) ? v.toFixed(digits) : '—');
+    items.push({
+      label: displayName,
+      value: `${span.toFixed(0)} h · ≈ ${fmt(lateMv, 1)} mV`,
+      sub: `早期 ${fmt(earlyMv, 1)} mV → 后期 ${fmt(lateMv, 1)} mV`,
+      color: st?.color,
+    });
+    mdRows.push(`| ${displayName} | ${span.toFixed(1)} | ${fmt(earlyMv, 1)} | ${fmt(lateMv, 1)} |`);
+  }
+
+  return {
+    title: '对称电池过电位与循环寿命摘要',
+    note: '过电位取各时段 |V| 的 85 分位稳态估算值',
+    items,
+    markdown: mdRows.join('\n'),
+  };
+}
+
+/** 计算 CV 各扫速主氧化/还原峰及动力学 b 值 */
 export function computeCvMetrics(
   dataset: CvDataset,
   styles: SeriesStyle[]
@@ -512,8 +640,25 @@ export function computeCvMetrics(
     );
   }
 
+  const bFit = computeCvBValue(dataset, styles);
+  let note: string | undefined;
+  if (bFit.ox || bFit.red) {
+    const oxStr = bFit.ox ? `Ox b = ${bFit.ox.b.toFixed(2)} (R²=${bFit.ox.r2.toFixed(3)})` : 'Ox —';
+    const redStr = bFit.red ? `Red b = ${bFit.red.b.toFixed(2)} (R²=${bFit.red.r2.toFixed(3)})` : 'Red —';
+    items.push({
+      label: '动力学 b 值拟合',
+      value: bFit.ox ? `b_ox = ${bFit.ox.b.toFixed(2)}` : `b_red = ${bFit.red!.b.toFixed(2)}`,
+      sub: `${oxStr} · ${redStr}`,
+      color: '#0F172A',
+    });
+    mdRows.push('');
+    mdRows.push(`动力学 b 值（log|i| vs log v）：${oxStr}；${redStr}`);
+    note = 'b≈0.5 偏扩散控制 · b≈1.0 偏电容控制';
+  }
+
   return {
     title: 'CV 循环伏安峰位特征',
+    note,
     items,
     markdown: mdRows.join('\n'),
   };
@@ -529,6 +674,7 @@ export function computeActiveMetrics(
     rate: RateDataset;
     cv: CvDataset;
     eis: EisDataset;
+    symmetric: SymmetricDataset;
   },
   algo: AlgoConfig,
   styles: SeriesStyle[]
@@ -537,6 +683,7 @@ export function computeActiveMetrics(
   if (plotType === 'rate') return computeRateMetrics(data.rate, styles);
   if (plotType === 'eis') return computeEisMetrics(data.eis, styles);
   if (plotType === 'cv') return computeCvMetrics(data.cv, styles);
+  if (plotType === 'symmetric') return computeSymmetricMetrics(data.symmetric, styles);
 
   if (plotType === 'dqdv') {
     const items: MetricItem[] = [];

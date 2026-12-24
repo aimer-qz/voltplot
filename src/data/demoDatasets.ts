@@ -8,6 +8,7 @@ import type {
   Point2D,
   RateDataset,
   RateStage,
+  SymmetricDataset,
 } from '../types/electrochem';
 
 /** 可复现确定性伪随机数生成器（LCG），保证演示数据与测试完全稳定 */
@@ -295,11 +296,80 @@ export function createDemoEisDataset(): EisDataset {
   };
 }
 
+/**
+ * 6. 演示对称电池 V-t 过电位长循环数据（Zn||Zn 1 mA cm⁻² / 1 mAh cm⁻²）
+ * Modified：稳定循环 1000 h，过电位维持 ~28 mV；
+ * Bare：初始 ~58 mV 并逐渐极化至 ~78 mV，约 340 h 突发软短路掉压。
+ */
+export function createDemoSymmetricDataset(): SymmetricDataset {
+  const rng = createSeededRng(20261224);
+
+  const buildCell = (
+    id: string,
+    name: string,
+    totalHours: number,
+    baseOverpotV: number,
+    driftPerKh: number,
+    shortCircuitAtH: number | null
+  ) => {
+    const points: { timeH: number; voltageV: number }[] = [];
+    const halfCycleH = 1.0; // 每 1 h 翻转一次极性（周期 2 h）
+    const stepsPerHalf = 10; // 在放大窗 10 h 内每周期 20 个真实方波采样点，保证清晰成核峰与平台
+
+    for (let tIdx = 0; tIdx <= Math.round(totalHours / halfCycleH); tIdx++) {
+      const baseT = tIdx * halfCycleH;
+      const sign = tIdx % 2 === 0 ? 1 : -1;
+      for (let k = 0; k < stepsPerHalf; k++) {
+        const timeH = baseT + (k / stepsPerHalf) * halfCycleH;
+        if (timeH > totalHours) break;
+        const frac = k / stepsPerHalf;
+        // 典型 Zn 沉积/剥离微成核过电位尖峰
+        const nuc = frac === 0 ? 1.24 : frac === 0.1 ? 1.08 : 1.0;
+        let amp = baseOverpotV + driftPerKh * (timeH / 1000);
+        if (shortCircuitAtH !== null && timeH >= shortCircuitAtH) {
+          // 软短路后电压骤降至 ~8 mV 并伴随不规则微震荡
+          amp = 0.0075 + Math.abs(gaussianNoise(rng)) * 0.0028;
+        } else {
+          amp = Math.max(0.012, amp * nuc + gaussianNoise(rng) * 0.0014);
+        }
+        points.push({ timeH: Number(timeH.toFixed(3)), voltageV: Number((sign * amp).toFixed(5)) });
+      }
+    }
+    return {
+      id,
+      name,
+      currentDensityLabel: '1 mA cm⁻² / 1 mAh cm⁻²',
+      points,
+    };
+  };
+
+  return {
+    sourceName: 'Demo_ZnZn_Symmetric_1000h.csv',
+    isDemo: true,
+    series: [
+      buildCell('sym-mod', 'Modified Zn||Zn', 1000, 0.028, 0.004, null),
+      buildCell('sym-bare', 'Bare Zn||Zn', 420, 0.056, 0.068, 340),
+    ],
+  };
+}
+
 /** 生成可供用户一键下载并反向测试上传解析链路的仿真 CSV 样例 */
 export function generateSampleCsvContent(plotType: PlotType): {
   filename: string;
   content: string;
 } {
+  if (plotType === 'symmetric') {
+    const sym = createDemoSymmetricDataset().series[0];
+    const lines = [
+      'Neware BTS Symmetric Cell (Sample)',
+      'Condition: 1 mA cm-2 / 1 mAh cm-2 (Zn||Zn)',
+      'Time(h), Voltage(V)',
+    ];
+    for (const p of sym.points) {
+      lines.push(`${p.timeH.toFixed(3)}, ${p.voltageV.toFixed(5)}`);
+    }
+    return { filename: 'Sample_Neware_Sym_ZnZn.csv', content: lines.join('\n') };
+  }
   if (plotType === 'eis') {
     const eis = createDemoEisDataset().series[0];
     const header = [

@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Check, ClipboardCopy, Copy, Move, ZoomIn, ZoomOut, Maximize2 } from 'lucide-react';
-import { JOURNAL_PRESETS } from '../data/presets';
+import { AlertTriangle, Check, ClipboardCopy, Copy, HelpCircle, Move, ZoomIn, ZoomOut, Maximize2 } from 'lucide-react';
+import { JOURNAL_PRESETS, PLOT_TABS } from '../data/presets';
 import type {
   MetricsSummary,
   PlotStyleConfig,
+  PlotType,
   RenderedSvgResult,
   UiLang,
 } from '../types/electrochem';
 
 interface PlotCanvasProps {
+  plotType: PlotType;
   rendered: RenderedSvgResult;
   style: PlotStyleConfig;
   metrics: MetricsSummary;
@@ -20,6 +22,7 @@ interface PlotCanvasProps {
 type ZoomMode = 'fit' | number;
 
 export function PlotCanvas({
+  plotType,
   rendered,
   style,
   metrics,
@@ -30,6 +33,8 @@ export function PlotCanvas({
   const [zoom, setZoom] = useState<ZoomMode>('fit');
   const [copied, setCopied] = useState(false);
   const [pngCopied, setPngCopied] = useState(false);
+  const [showGuide, setShowGuide] = useState(false);
+  const activeTabInfo = PLOT_TABS.find((t) => t.id === plotType);
   const svgContainerRef = useRef<HTMLDivElement>(null);
   const dragStateRef = useRef<{
     active: boolean;
@@ -240,6 +245,17 @@ export function PlotCanvas({
         <div className="flex items-center justify-between gap-2 mb-1.5">
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-[11px] font-semibold text-slate-800 whitespace-nowrap shrink-0">{metrics.title}</span>
+            {activeTabInfo && (
+              <button
+                type="button"
+                onClick={() => setShowGuide((v) => !v)}
+                className="shrink-0 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 border border-blue-200/70 cursor-pointer transition-colors"
+                title={lang === 'zh' ? '点击查看图型一句话解读' : 'Toggle plot guide'}
+              >
+                <HelpCircle className="w-3 h-3" />
+                <span>{lang === 'zh' ? '看懂这张图' : 'Guide'}</span>
+              </button>
+            )}
             {metrics.note && (
               <span className="text-[10px] text-slate-500 truncate hidden md:inline">
                 · {metrics.note}
@@ -264,6 +280,12 @@ export function PlotCanvas({
             )}
           </button>
         </div>
+
+        {showGuide && activeTabInfo && (
+          <div className="mb-2 px-2.5 py-1.5 rounded-lg bg-blue-50/80 border border-blue-200/70 text-[11px] text-blue-900 leading-relaxed">
+            {lang === 'zh' ? activeTabInfo.guideZh : activeTabInfo.guideEn}
+          </div>
+        )}
 
         <div className="flex items-stretch gap-2 overflow-x-auto thin-scroll pb-0.5">
           {metrics.items.map((item, idx) => (

@@ -5,7 +5,35 @@ import type {
   PaletteId,
   PlotStyleConfig,
   PlotType,
+  ReferenceElectrodeId,
 } from '../types/electrochem';
+
+export interface ReferenceElectrodeOption {
+  id: ReferenceElectrodeId;
+  labelZh: string;
+  labelEn: string;
+  axisLabel: string;
+}
+
+export const REFERENCE_ELECTRODES: ReferenceElectrodeOption[] = [
+  { id: 'li', labelZh: 'Li / Li⁺ (锂电)', labelEn: 'Li / Li⁺', axisLabel: 'Voltage (V vs. Li/Li^+)' },
+  { id: 'zn', labelZh: 'Zn / Zn²⁺ (水系锌电)', labelEn: 'Zn / Zn²⁺', axisLabel: 'Voltage (V vs. Zn/Zn^2+)' },
+  { id: 'na', labelZh: 'Na / Na⁺ (钠电)', labelEn: 'Na / Na⁺', axisLabel: 'Voltage (V vs. Na/Na^+)' },
+  { id: 'k', labelZh: 'K / K⁺ (钾电)', labelEn: 'K / K⁺', axisLabel: 'Voltage (V vs. K/K^+)' },
+  { id: 'rhe', labelZh: 'RHE (电催化)', labelEn: 'RHE', axisLabel: 'Potential (V vs. RHE)' },
+  { id: 'agcl', labelZh: 'Ag / AgCl', labelEn: 'Ag / AgCl', axisLabel: 'Potential (V vs. Ag/AgCl)' },
+  { id: 'sce', labelZh: 'SCE (甘汞电极)', labelEn: 'SCE', axisLabel: 'Potential (V vs. SCE)' },
+  { id: 'full', labelZh: '全电池 / 对称电池 (V)', labelEn: 'Full / Sym. Cell (V)', axisLabel: 'Voltage (V)' },
+];
+
+export function getVoltageAxisLabel(ref: ReferenceElectrodeId, isSymmetric = false): string {
+  if (isSymmetric) {
+    if (ref === 'full') return 'Voltage (V)';
+    const pair = ref === 'zn' ? 'Zn/Zn^2+' : ref === 'na' ? 'Na/Na^+' : ref === 'k' ? 'K/K^+' : ref === 'li' ? 'Li/Li^+' : null;
+    return pair ? `Voltage (V vs. ${pair})` : 'Voltage (V)';
+  }
+  return REFERENCE_ELECTRODES.find((r) => r.id === ref)?.axisLabel ?? 'Voltage (V vs. Li/Li^+)';
+}
 
 export interface PalettePreset {
   id: PaletteId;
@@ -211,6 +239,12 @@ export const DEFAULT_AXES_BY_PLOT: Record<
     y2Axis: { label: '', min: null, max: null },
     legendPos: { xFrac: 0.04, yFrac: 0.05 },
   },
+  symmetric: {
+    xAxis: { label: 'Time (h)', min: 0, max: null },
+    yAxis: { label: 'Voltage (V)', min: null, max: null },
+    y2Axis: { label: '', min: null, max: null },
+    legendPos: { xFrac: 0.03, yFrac: 0.81 },
+  },
 };
 
 export function createDefaultStyleConfig(
@@ -273,6 +307,7 @@ export function applyJournalPresetToStyle(
 
 export const DEFAULT_ALGO_CONFIG: AlgoConfig = {
   electrodeMode: 'cathode',
+  referenceElectrode: 'li',
   originalMassMg: null,
   activeMassMg: null,
   cyclingShowCharge: false,
@@ -287,16 +322,79 @@ export const DEFAULT_ALGO_CONFIG: AlgoConfig = {
   rateShowDividers: true,
   cvShowZeroLine: true,
   cvShowScanArrow: true,
+  cvShowBValueInset: true,
   eisLockEqualAspect: true,
   eisShowInset: true,
   eisInvertZim: false,
+  symShowZeroLine: true,
+  symShowInsets: true,
+  symInset1StartH: 40,
+  symInset2StartH: 500,
+  symInsetSpanH: 10,
 };
 
-export const PLOT_TABS: { id: PlotType; labelZh: string; labelEn: string; shortDescZh: string }[] = [
-  { id: 'cycling', labelZh: '循环 Cycling', labelEn: 'Cycling', shortDescZh: '双 Y 轴容量与库伦效率' },
-  { id: 'gcd', labelZh: '充放电 GCD', labelEn: 'GCD', shortDescZh: '多圈恒流充放电曲线' },
-  { id: 'dqdv', labelZh: 'dQ/dV', labelEn: 'dQ/dV', shortDescZh: '差分容量与平滑寻峰' },
-  { id: 'rate', labelZh: '倍率 Rate', labelEn: 'Rate', shortDescZh: '多阶梯倍率性能与恢复' },
-  { id: 'cv', labelZh: 'CV', labelEn: 'CV', shortDescZh: '循环伏安与峰电位差' },
-  { id: 'eis', labelZh: 'EIS', labelEn: 'EIS', shortDescZh: '1:1 奈奎斯特与高频插图' },
+export const PLOT_TABS: {
+  id: PlotType;
+  labelZh: string;
+  labelEn: string;
+  shortDescZh: string;
+  guideZh: string;
+  guideEn: string;
+}[] = [
+  {
+    id: 'cycling',
+    labelZh: '循环 Cycling',
+    labelEn: 'Cycling',
+    shortDescZh: '双 Y 轴容量与库伦效率',
+    guideZh: '看电池用得久不久：左轴是每圈比容量（衰减越慢越好），右轴是库伦效率 CE（越接近 100% 越可逆）。',
+    guideEn: 'Tracks capacity retention (left Y) and coulombic efficiency (right Y) over cycles.',
+  },
+  {
+    id: 'gcd',
+    labelZh: '充放电 GCD',
+    labelEn: 'GCD',
+    shortDescZh: '多圈恒流充放电曲线',
+    guideZh: '看充放电电压平台和极化演变：曲线越长容量越高，充放电平台间距越大说明极化越严重。',
+    guideEn: 'Shows charge/discharge voltage plateaus and capacity evolution across cycles.',
+  },
+  {
+    id: 'dqdv',
+    labelZh: 'dQ/dV',
+    labelEn: 'dQ/dV',
+    shortDescZh: '差分容量与平滑寻峰',
+    guideZh: '把平缓的充放电平台求导变成尖峰（微分容量），用来抓相变电位和极化偏移 ΔE（ΔE 越小通常可逆性越好）。',
+    guideEn: 'Differential capacity turns GCD plateaus into sharp redox peaks to track phase transitions and polarization ΔE.',
+  },
+  {
+    id: 'rate',
+    labelZh: '倍率 Rate',
+    labelEn: 'Rate',
+    shortDescZh: '多阶梯倍率性能与恢复',
+    guideZh: '看大电流快充放抗不抗打：从 0.1 C 逐级升到高倍率，再回到 0.1 C 看容量恢复率。',
+    guideEn: 'Evaluates capacity retention under stepwise C-rates and recovery upon returning to low rate.',
+  },
+  {
+    id: 'cv',
+    labelZh: 'CV',
+    labelEn: 'CV',
+    shortDescZh: '循环伏安与峰电位差',
+    guideZh: '扫描电位看氧化还原峰与极化差 ΔEp；多扫速下还能拟合 b 值（b≈0.5 偏扩散控制，b≈1.0 偏电容控制）。',
+    guideEn: 'Cyclic voltammetry reveals redox peaks, ΔEp, and multi-rate b-value kinetics (0.5 diffusion, 1.0 capacitive).',
+  },
+  {
+    id: 'eis',
+    labelZh: 'EIS',
+    labelEn: 'EIS',
+    shortDescZh: '1:1 奈奎斯特与高频插图',
+    guideZh: '看内阻和界面传荷：严格 1:1 比例尺下高频起点是 Rs，半圆直径大致对应 Rct，低频斜线反映离子扩散。',
+    guideEn: 'Nyquist plot with locked 1:1 scaling: intercept ~Rs, semicircle diameter ~Rct, low-freq. tail for diffusion.',
+  },
+  {
+    id: 'symmetric',
+    labelZh: '对称电池 V-t',
+    labelEn: 'Sym. V-t',
+    shortDescZh: 'Zn||Zn / Li||Li 过电位长循环与双局部放大',
+    guideZh: '锌电/锂金属刚需：看恒流沉积剥离的过电位稳不稳定、能跑多少小时不软短路，顶部双插图对比前期与后期波形。',
+    guideEn: 'Symmetric cell voltage-time stripping/plating stability with dual zoom-in insets to inspect early vs. late cycles.',
+  },
 ];

@@ -9,6 +9,7 @@ import type {
   PlotType,
   RateDataset,
   SeriesStyle,
+  SymmetricDataset,
 } from '../types/electrochem';
 
 function triggerDownload(blob: Blob, filename: string): void {
@@ -126,6 +127,7 @@ export function downloadProcessedCsv(
     rate: RateDataset;
     cv: CvDataset;
     eis: EisDataset;
+    symmetric: SymmetricDataset;
   },
   filename: string,
   options?: { seriesStyles?: SeriesStyle[]; selectedCycles?: number[] }
@@ -196,6 +198,14 @@ export function downloadProcessedCsv(
       if (st && !st.visible) continue;
       const name = st?.name ?? s.name;
       for (const p of s.points) lines.push(row(name, p.x.toFixed(5), p.y.toFixed(6)));
+    }
+  } else if (plotType === 'symmetric') {
+    lines.push('Series,Time_h,Voltage_V');
+    for (const s of datasets.symmetric.series) {
+      const st = styleMap.get(s.id);
+      if (st && !st.visible) continue;
+      const name = st?.name ?? s.name;
+      for (const p of s.points) lines.push(row(name, p.timeH.toFixed(4), p.voltageV.toFixed(5)));
     }
   } else {
     lines.push('Sample,Freq_Hz,Z_Re_ohm,Minus_Z_Im_ohm');

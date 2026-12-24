@@ -5,10 +5,20 @@ import {
   createDemoEisDataset,
   createDemoGcdDataset,
   createDemoRateDataset,
+  createDemoSymmetricDataset,
 } from '../../data/demoDatasets';
-import { createDefaultStyleConfig, DEFAULT_ALGO_CONFIG, PALETTES } from '../../data/presets';
+import { createDefaultStyleConfig, DEFAULT_ALGO_CONFIG, getVoltageAxisLabel, PALETTES } from '../../data/presets';
 import type { PlotType, SeriesStyle } from '../../types/electrochem';
-import { computeCyclingMetrics, computeCvMetrics, computeDqDv, computeEisMetrics, computeRateMetrics, deriveCyclingDataset } from '../electrochem';
+import {
+  computeCvBValue,
+  computeCvMetrics,
+  computeCyclingMetrics,
+  computeDqDv,
+  computeEisMetrics,
+  computeRateMetrics,
+  computeSymmetricMetrics,
+  deriveCyclingDataset,
+} from '../electrochem';
 import { escapeCsvCell, validateThemeObject } from '../exporter';
 import { lttbDownsample, niceTicks, resampleMonotonic, savitzkyGolayFilter } from '../math';
 import {
@@ -17,11 +27,13 @@ import {
   buildCyclingFromTable,
   buildEisFromTable,
   buildGcdFromTable,
+  buildSymmetricFromTable,
   decodeFileBuffer,
   parseCsvText,
 } from '../parsers';
 import {
   DEFAULT_IMPORT_UNITS,
+  parseTimeToHours,
   toStandardCapacityMahG,
   toStandardImpedanceOhm,
   toStandardVoltageV,
@@ -182,13 +194,14 @@ describe('SVG publication renderer', () => {
     const rate = createDemoRateDataset();
     const cv = createDemoCvDataset();
     const eis = createDemoEisDataset();
+    const symmetric = createDemoSymmetricDataset();
     const dqdvResults = computeDqDv(gcd.cycles, DEFAULT_ALGO_CONFIG.selectedCycles, {
       voltageStepMv: 5,
       smoothWindow: 15,
       polyOrder: 2,
     });
 
-    const types: PlotType[] = ['cycling', 'gcd', 'dqdv', 'rate', 'cv', 'eis'];
+    const types: PlotType[] = ['cycling', 'gcd', 'dqdv', 'rate', 'cv', 'eis', 'symmetric'];
     const colors = PALETTES.npg.colors;
 
     for (const plotType of types) {
@@ -202,7 +215,9 @@ describe('SVG publication renderer', () => {
               ? rate.series.map((s) => s.id)
               : plotType === 'cv'
                 ? cv.series.map((s) => s.id)
-                : eis.series.map((s) => s.id);
+                : plotType === 'symmetric'
+                  ? symmetric.series.map((s) => s.id)
+                  : eis.series.map((s) => s.id);
 
       const seriesStyles: SeriesStyle[] = ids.map((id, i) => ({
         id,
@@ -224,6 +239,7 @@ describe('SVG publication renderer', () => {
         rate,
         cv,
         eis,
+        symmetric,
         style,
         algo: DEFAULT_ALGO_CONFIG,
         seriesStyles,
@@ -276,6 +292,7 @@ describe('SVG publication renderer', () => {
     const rate = createDemoRateDataset();
     const cv = createDemoCvDataset();
     const eis = createDemoEisDataset();
+    const symmetric = createDemoSymmetricDataset();
     const dqdvResults = computeDqDv(gcd.cycles, [1], {
       voltageStepMv: 5,
       smoothWindow: 15,
@@ -296,6 +313,7 @@ describe('SVG publication renderer', () => {
       rate,
       cv,
       eis,
+      symmetric,
       style: taggedStyle,
       algo: DEFAULT_ALGO_CONFIG,
       seriesStyles: cycling.series.map((s) => ({
@@ -314,14 +332,15 @@ describe('SVG publication renderer', () => {
     expect(tagged.svg).toContain('(a)');
     expect(tagged.svg).not.toContain('NaN');
 
-    // 空系列 / 全隐藏边界安全测试（全部 6 张图）
+    // 空系列 / 全隐藏边界安全测试（全部 7 张图）
     const emptyCycling = { sourceName: 'empty', isDemo: false, series: [] };
     const emptyGcd = { sourceName: 'empty', isDemo: false, sampleName: '', cycles: [] };
     const emptyRate = { sourceName: 'empty', isDemo: false, stages: [], series: [] };
     const emptyCv = { sourceName: 'empty', isDemo: false, yUnitLabel: '', series: [] };
     const emptyEis = { sourceName: 'empty', isDemo: false, series: [] };
+    const emptySym = { sourceName: 'empty', isDemo: false, series: [] };
 
-    const allTypes: PlotType[] = ['cycling', 'gcd', 'dqdv', 'rate', 'cv', 'eis'];
+    const allTypes: PlotType[] = ['cycling', 'gcd', 'dqdv', 'rate', 'cv', 'eis', 'symmetric'];
     for (const pt of allTypes) {
       const res = renderPlotSvg({
         plotType: pt,
@@ -331,6 +350,7 @@ describe('SVG publication renderer', () => {
         rate: emptyRate,
         cv: emptyCv,
         eis: emptyEis,
+        symmetric: emptySym,
         style: createDefaultStyleConfig(pt, 'nature'),
         algo: DEFAULT_ALGO_CONFIG,
         seriesStyles: [],
@@ -463,6 +483,7 @@ describe('Codex blind-review regression suite', () => {
       rate: { sourceName: '', isDemo: false, stages: [], series: [] },
       cv: bigCv,
       eis: { sourceName: '', isDemo: false, series: [] },
+      symmetric: { sourceName: '', isDemo: false, series: [] },
       style: createDefaultStyleConfig('cv', 'nature'),
       algo: DEFAULT_ALGO_CONFIG,
       seriesStyles: [],
@@ -632,6 +653,7 @@ describe('VoltPlot v0.3 units, UTF-16, CC+CV, and CV multi-cycle', () => {
     const rate = createDemoRateDataset();
     const cv = createDemoCvDataset();
     const eis = createDemoEisDataset();
+    const symmetric = createDemoSymmetricDataset();
 
     const eisDashed = renderPlotSvg({
       plotType: 'eis',
@@ -641,6 +663,7 @@ describe('VoltPlot v0.3 units, UTF-16, CC+CV, and CV multi-cycle', () => {
       rate,
       cv,
       eis,
+      symmetric,
       style: createDefaultStyleConfig('eis', 'nature'),
       algo: DEFAULT_ALGO_CONFIG,
       seriesStyles: eis.series.map((s) => ({
@@ -665,6 +688,7 @@ describe('VoltPlot v0.3 units, UTF-16, CC+CV, and CV multi-cycle', () => {
       rate,
       cv,
       eis,
+      symmetric,
       style: createDefaultStyleConfig('rate', 'nature'),
       algo: DEFAULT_ALGO_CONFIG,
       seriesStyles: rate.series.map((s) => ({
@@ -680,5 +704,100 @@ describe('VoltPlot v0.3 units, UTF-16, CC+CV, and CV multi-cycle', () => {
       })),
     });
     expect(rateDashed.svg).toContain('stroke-dasharray=');
+  });
+});
+
+describe('VoltPlot v0.4 reference electrodes, symmetric V-t, and CV b-value', () => {
+  it('renders Zn/Zn^2+ reference electrode label with superscript 2+', () => {
+    const label = getVoltageAxisLabel('zn');
+    expect(label).toBe('Voltage (V vs. Zn/Zn^2+)');
+    expect(renderRichSpans(label)).toContain('<tspan baseline-shift="super" font-size="72%">2+</tspan>');
+    expect(getVoltageAxisLabel('rhe')).toBe('Potential (V vs. RHE)');
+  });
+
+  it('parses h / min / s numeric values and HH:MM:SS / DD:HH:MM:SS durations to hours', () => {
+    expect(parseTimeToHours(2.5, 'h')).toBeCloseTo(2.5);
+    expect(parseTimeToHours(150, 'min')).toBeCloseTo(2.5);
+    expect(parseTimeToHours(9000, 's')).toBeCloseTo(2.5);
+    expect(parseTimeToHours('02:30:00', 'h')).toBeCloseTo(2.5);
+    expect(parseTimeToHours('01:02:30:00', 'h')).toBeCloseTo(26.5);
+    expect(parseTimeToHours('', 'h')).toBeNaN();
+  });
+
+  it('auto-detects and parses symmetric cell CSV with HH:MM:SS time and mV voltage', () => {
+    const raw = [
+      'Time, Voltage(mV)',
+      '00:00:00, 30',
+      '01:00:00, 28',
+      '02:00:00, -29',
+      '03:00:00, -27',
+    ].join('\n');
+    const table = parseCsvText(raw, 'sym_zn.csv');
+    const auto = autoDetectMapping(table.headers, table.rows, 'symmetric', {
+      columnUnits: table.columnUnits,
+      preambleText: table.preambleText,
+    });
+    expect(auto.missingRequired).toEqual([]);
+    expect(auto.detectedUnits.voltage).toBe('mV');
+
+    const ds = buildSymmetricFromTable(table, auto.mapping, auto.detectedUnits);
+    expect(ds.series[0].points.length).toBe(4);
+    expect(ds.series[0].points[1].timeH).toBeCloseTo(1);
+    expect(ds.series[0].points[1].voltageV).toBeCloseTo(0.028);
+    expect(ds.series[0].points[2].voltageV).toBeCloseTo(-0.029);
+  });
+
+  it('computes symmetric cell metrics and renders dual zoom-in insets cleanly', () => {
+    const sym = createDemoSymmetricDataset();
+    const metrics = computeSymmetricMetrics(sym, []);
+    expect(metrics.items.length).toBe(2);
+    expect(metrics.items[0].value).toContain('1000 h');
+
+    const res = renderPlotSvg({
+      plotType: 'symmetric',
+      cycling: { sourceName: '', isDemo: false, series: [] },
+      gcd: { sourceName: '', isDemo: false, sampleName: '', cycles: [] },
+      dqdvResults: [],
+      rate: { sourceName: '', isDemo: false, stages: [], series: [] },
+      cv: { sourceName: '', isDemo: false, yUnitLabel: '', series: [] },
+      eis: { sourceName: '', isDemo: false, series: [] },
+      symmetric: sym,
+      style: createDefaultStyleConfig('symmetric', 'nature'),
+      algo: DEFAULT_ALGO_CONFIG,
+      seriesStyles: [],
+    });
+    expect(res.svg).toContain('id="sym-inset-1"');
+    expect(res.svg).toContain('id="sym-inset-2"');
+    expect(res.svg).not.toContain('NaN');
+    expect(res.svg).not.toContain('Infinity');
+  });
+
+  it('fits CV multi-rate b-value close to synthetic exponent 0.62 and renders inset', () => {
+    const cv = createDemoCvDataset();
+    const bFit = computeCvBValue(cv, []);
+    expect(bFit.ox).not.toBeNull();
+    expect(bFit.red).not.toBeNull();
+    expect(Math.abs(bFit.ox!.b - 0.62)).toBeLessThan(0.05);
+    expect(Math.abs(bFit.red!.b - 0.62)).toBeLessThan(0.05);
+    expect(bFit.ox!.r2).toBeGreaterThan(0.99);
+    expect(bFit.red!.r2).toBeGreaterThan(0.99);
+
+    const res = renderPlotSvg({
+      plotType: 'cv',
+      cycling: { sourceName: '', isDemo: false, series: [] },
+      gcd: { sourceName: '', isDemo: false, sampleName: '', cycles: [] },
+      dqdvResults: [],
+      rate: { sourceName: '', isDemo: false, stages: [], series: [] },
+      cv,
+      eis: { sourceName: '', isDemo: false, series: [] },
+      symmetric: { sourceName: '', isDemo: false, series: [] },
+      cvBValue: bFit,
+      style: createDefaultStyleConfig('cv', 'nature'),
+      algo: DEFAULT_ALGO_CONFIG,
+      seriesStyles: [],
+    });
+    expect(res.svg).toContain('id="cv-bvalue-inset"');
+    expect(res.svg).toContain('baseline-shift="sub"');
+    expect(res.svg).not.toContain('NaN');
   });
 });

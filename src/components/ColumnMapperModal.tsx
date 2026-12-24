@@ -8,6 +8,7 @@ import type {
   ImportUnitConfig,
   PlotType,
   RawTableData,
+  TimeUnit,
   UiLang,
   VoltageUnit,
 } from '../types/electrochem';
@@ -69,6 +70,12 @@ function getFieldsForPlot(plotType: PlotType): FieldDef[] {
       { key: 'current', labelZh: '电流/电流密度', labelEn: 'Current', required: true },
     ];
   }
+  if (plotType === 'symmetric') {
+    return [
+      { key: 'time', labelZh: '时间 (Time)', labelEn: 'Time (h/min/s)', required: true },
+      { key: 'voltage', labelZh: '电压 (Voltage)', labelEn: 'Voltage (V/mV)', required: true },
+    ];
+  }
   return [
     { key: 'zRe', labelZh: "实部 Z' (Ω)", labelEn: "Z' (Real, Ω)", required: true },
     { key: 'zIm', labelZh: "虚部 Z'' / -Z'' (Ω)", labelEn: "Z'' (Imag, Ω)", required: true },
@@ -100,7 +107,8 @@ export function ColumnMapperModal({
   }, [table.fileName, table.activeSheet, table.headerRowIndex, initialMapping, initialInvertZim, initialUnits]);
   const fields = getFieldsForPlot(plotType);
   const usesCapacity = plotType === 'cycling' || plotType === 'gcd' || plotType === 'dqdv' || plotType === 'rate';
-  const usesVoltage = plotType === 'gcd' || plotType === 'dqdv' || plotType === 'cv';
+  const usesVoltage = plotType === 'gcd' || plotType === 'dqdv' || plotType === 'cv' || plotType === 'symmetric';
+  const usesTime = plotType === 'symmetric';
   const usesCurrent = plotType === 'cv';
   const usesImpedance = plotType === 'eis';
   const showMassInput =
@@ -248,6 +256,24 @@ export function ColumnMapperModal({
                   >
                     <option value="V">V</option>
                     <option value="mV">mV (→ ÷1000)</option>
+                  </select>
+                </label>
+              )}
+              {usesTime && (
+                <label className="block">
+                  <span className="text-[10px] text-slate-500">
+                    {lang === 'zh' ? '时间单位' : 'Time Unit'}
+                  </span>
+                  <select
+                    value={units.time}
+                    onChange={(e) =>
+                      setUnits((prev) => ({ ...prev, time: e.target.value as TimeUnit }))
+                    }
+                    className="mt-0.5 w-full px-2 py-1 rounded-md border border-slate-200 bg-white text-xs outline-none cursor-pointer"
+                  >
+                    <option value="h">h (小时)</option>
+                    <option value="min">min (→ ÷60)</option>
+                    <option value="s">s (→ ÷3600)</option>
                   </select>
                 </label>
               )}

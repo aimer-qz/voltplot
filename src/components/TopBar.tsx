@@ -8,6 +8,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Star,
   FileCode2,
   ChevronDown,
   Upload,
@@ -76,7 +77,7 @@ export function TopBar({
           <div className="flex items-center gap-1.5">
             <span className="font-semibold text-sm tracking-tight text-slate-900">VoltPlot</span>
             <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
-              v0.3
+              v0.4
             </span>
           </div>
           <p className="text-[10px] text-slate-500 hidden xl:block">
@@ -148,6 +149,22 @@ export function TopBar({
             )}
           </select>
         </div>
+
+        {/* GitHub Star 开源支持入口 */}
+        <a
+          href="https://github.com/aimer-qz/voltplot"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="h-8 px-2.5 rounded-lg border border-amber-200/90 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-medium flex items-center gap-1 transition-colors shrink-0"
+          title={
+            lang === 'zh'
+              ? '开源免费，觉得好用欢迎点颗 Star 或提仪器格式 Issue'
+              : 'Open-source & free — star on GitHub or report instrument formats'
+          }
+        >
+          <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500" />
+          <span className="hidden sm:inline">Star</span>
+        </a>
 
         {/* 中英切换 */}
         <button

@@ -1,4 +1,8 @@
-export type PlotType = 'cycling' | 'gcd' | 'dqdv' | 'rate' | 'cv' | 'eis';
+export type PlotType = 'cycling' | 'gcd' | 'dqdv' | 'rate' | 'cv' | 'eis' | 'symmetric';
+
+export type ReferenceElectrodeId = 'li' | 'na' | 'zn' | 'k' | 'rhe' | 'agcl' | 'sce' | 'full';
+
+export type TimeUnit = 'h' | 'min' | 's';
 
 export type UiLang = 'zh' | 'en';
 
@@ -33,6 +37,7 @@ export interface ImportUnitConfig {
   capacity: CapacityUnit;
   current: CurrentUnit;
   impedance: ImpedanceUnit;
+  time: TimeUnit;
   massMg: number | null;
 }
 
@@ -61,6 +66,7 @@ export interface ColumnMapping {
   cycle: number | null;
   voltage: number | null;
   current: number | null;
+  time: number | null;
   chargeCap: number | null;
   dischargeCap: number | null;
   capacity: number | null;
@@ -134,6 +140,7 @@ export interface PlotStyleConfig {
 
 export interface AlgoConfig {
   electrodeMode: ElectrodeMode;
+  referenceElectrode: ReferenceElectrodeId;
   /** 原始文件活性物质质量 (mg)；若为空则不做重算缩放 */
   originalMassMg: number | null;
   /** 目标活性物质质量 (mg)；与 originalMassMg 同时存在时按比例重算比容量 */
@@ -151,9 +158,15 @@ export interface AlgoConfig {
   rateShowDividers: boolean;
   cvShowZeroLine: boolean;
   cvShowScanArrow: boolean;
+  cvShowBValueInset: boolean;
   eisLockEqualAspect: boolean;
   eisShowInset: boolean;
   eisInvertZim: boolean;
+  symShowZeroLine: boolean;
+  symShowInsets: boolean;
+  symInset1StartH: number;
+  symInset2StartH: number;
+  symInsetSpanH: number;
 }
 
 // ==================== 各图型标准化数据结构 ====================
@@ -256,6 +269,32 @@ export interface EisDataset {
   sourceName: string;
   isDemo: boolean;
   series: EisSeries[];
+}
+
+export interface SymmetricPoint {
+  timeH: number;
+  voltageV: number;
+}
+
+export interface SymmetricSeries {
+  id: string;
+  name: string;
+  currentDensityLabel?: string;
+  points: SymmetricPoint[];
+}
+
+export interface SymmetricDataset {
+  sourceName: string;
+  isDemo: boolean;
+  series: SymmetricSeries[];
+}
+
+export interface CvBValueFit {
+  polarity: 'ox' | 'red';
+  b: number;
+  intercept: number;
+  r2: number;
+  points: { logV: number; logI: number; scanRateMvS: number; peakCurrent: number }[];
 }
 
 // ==================== dQ/dV 计算结果 ====================

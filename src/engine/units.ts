@@ -3,6 +3,7 @@ import type {
   CurrentUnit,
   ImpedanceUnit,
   ImportUnitConfig,
+  TimeUnit,
   VoltageUnit,
 } from '../types/electrochem';
 
@@ -11,6 +12,7 @@ export const DEFAULT_IMPORT_UNITS: ImportUnitConfig = {
   capacity: 'mAh/g',
   current: 'A/g',
   impedance: 'ohm',
+  time: 'h',
   massMg: null,
 };
 
@@ -166,4 +168,48 @@ export function toStandardImpedanceOhm(val: number, unit: ImpedanceUnit): number
   if (unit === 'kohm') return val * 1000;
   if (unit === 'mohm') return val * 0.001;
   return val;
+}
+
+/** 识别时间单位：h / min / s */
+export function detectTimeUnit(header: string, unitCell?: string): TimeUnit {
+  const s = combineHeaderAndUnit(header, unitCell);
+  if (/(?:^|[\s([,/])(?:min|minute|分钟?)(?:$|[\s)\],/])/i.test(s)) return 'min';
+  if (/(?:^|[\s([,/])(?:s|sec|second|秒)(?:$|[\s)\],/])/i.test(s)) return 's';
+  return 'h';
+}
+
+/**
+ * 解析时间为小时（h）：
+ * 1) 支持纯数字按 h / min / s 换算；
+ * 2) 支持新威/蓝电常见时长字符串 HH:MM:SS 或 DD:HH:MM:SS（及带毫秒）。
+ */
+export function parseTimeToHours(rawVal: string | number | undefined, unit: TimeUnit): number {
+  if (typeof rawVal === 'number') {
+    if (!Number.isFinite(rawVal)) return NaN;
+    return unit === 'min' ? rawVal / 60 : unit === 's' ? rawVal / 3600 : rawVal;
+  }
+  if (rawVal === undefined || rawVal === null) return NaN;
+  const s = rawVal.trim().replace(/−/g, '-');
+  if (!s) return NaN;
+
+  // 时长字符串：DD:HH:MM:SS 或 HH:MM:SS 或 MM:SS
+  if (s.includes(':')) {
+    const parts = s.split(':').map((p) => Number(p.trim()));
+    if (parts.every((p) => Number.isFinite(p) && p >= 0)) {
+      if (parts.length === 4) {
+        return parts[0] * 24 + parts[1] + parts[2] / 60 + parts[3] / 3600;
+      }
+      if (parts.length === 3) {
+        return parts[0] + parts[1] / 60 + parts[2] / 3600;
+      }
+      if (parts.length === 2) {
+        return parts[0] / 60 + parts[1] / 3600;
+      }
+    }
+    return NaN;
+  }
+
+  const num = Number(s);
+  if (!Number.isFinite(num)) return NaN;
+  return unit === 'min' ? num / 60 : unit === 's' ? num / 3600 : num;
 }

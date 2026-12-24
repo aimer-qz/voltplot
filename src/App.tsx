@@ -10,16 +10,20 @@ import {
   createDemoEisDataset,
   createDemoGcdDataset,
   createDemoRateDataset,
+  createDemoSymmetricDataset,
   generateSampleCsvContent,
 } from './data/demoDatasets';
 import {
   applyJournalPresetToStyle,
   createDefaultStyleConfig,
   DEFAULT_ALGO_CONFIG,
+  getVoltageAxisLabel,
   PALETTES,
+  REFERENCE_ELECTRODES,
 } from './data/presets';
 import {
   computeActiveMetrics,
+  computeCvBValue,
   computeDqDv,
   deriveCyclingDataset,
   getMassScaleFactor,
@@ -42,6 +46,7 @@ import {
   buildEisFromTable,
   buildGcdFromTable,
   buildRateFromTable,
+  buildSymmetricFromTable,
 } from './engine/parsers';
 import { parseFileInWorker } from './engine/workerParser';
 import { DEFAULT_IMPORT_UNITS } from './engine/units';
@@ -62,7 +67,9 @@ import type {
   PlotType,
   RateDataset,
   RawTableData,
+  ReferenceElectrodeId,
   SeriesStyle,
+  SymmetricDataset,
   UiLang,
 } from './types/electrochem';
 
@@ -87,6 +94,7 @@ function buildInitialStyles(
     rate: RateDataset;
     cv: CvDataset;
     eis: EisDataset;
+    symmetric: SymmetricDataset;
   }
 ): SeriesStyle[] {
   const colors = PALETTES[paletteId].colors;
@@ -142,6 +150,19 @@ function buildInitialStyles(
       markerEvery: 1,
     }));
   }
+  if (plotType === 'symmetric') {
+    return data.symmetric.series.map((s, i) => ({
+      id: s.id,
+      name: s.name,
+      visible: true,
+      color: colors[i % colors.length],
+      lineStyle: 'solid',
+      lineWidthPt: 0.9,
+      marker: 'none',
+      markerSizePt: 2.0,
+      markerEvery: 1,
+    }));
+  }
   return data.eis.series.map((s, i) => ({
     id: s.id,
     name: s.name,
@@ -166,6 +187,7 @@ export default function App() {
   const [rate, setRate] = useState<RateDataset>(() => createDemoRateDataset());
   const [cv, setCv] = useState<CvDataset>(() => createDemoCvDataset());
   const [eis, setEis] = useState<EisDataset>(() => createDemoEisDataset());
+  const [symmetric, setSymmetric] = useState<SymmetricDataset>(() => createDemoSymmetricDataset());
 
   // 各图型独立的排版样式配置
   const [styleByPlot, setStyleByPlot] = useState<Record<PlotType, PlotStyleConfig>>(() => ({
@@ -175,6 +197,7 @@ export default function App() {
     rate: createDefaultStyleConfig('rate', 'nature'),
     cv: createDefaultStyleConfig('cv', 'nature'),
     eis: createDefaultStyleConfig('eis', 'nature'),
+    symmetric: createDefaultStyleConfig('symmetric', 'nature'),
   }));
 
   const [algo, setAlgo] = useState<AlgoConfig>(DEFAULT_ALGO_CONFIG);
@@ -187,6 +210,7 @@ export default function App() {
       rate: createDemoRateDataset(),
       cv: createDemoCvDataset(),
       eis: createDemoEisDataset(),
+      symmetric: createDemoSymmetricDataset(),
     };
     return {
       cycling: buildInitialStyles('cycling', 'npg', initialData),
@@ -195,6 +219,7 @@ export default function App() {
       rate: buildInitialStyles('rate', 'npg', initialData),
       cv: buildInitialStyles('cv', 'npg', initialData),
       eis: buildInitialStyles('eis', 'npg', initialData),
+      symmetric: buildInitialStyles('symmetric', 'npg', initialData),
     };
   });
 
@@ -254,6 +279,12 @@ export default function App() {
     [scaledGcd.cycles, algo.selectedCycles, algo.dqdvVoltageStepMv, algo.dqdvSmoothWindow, algo.dqdvPolyOrder]
   );
 
+  // 实时计算 CV 动力学 b 值
+  const cvBValue = useMemo(
+    () => computeCvBValue(cv, seriesStylesByPlot.cv),
+    [cv, seriesStylesByPlot.cv]
+  );
+
   // 实时生成出版级 SVG
   const rendered = useMemo(
     () =>
@@ -265,11 +296,13 @@ export default function App() {
         rate: scaledRate,
         cv,
         eis,
+        symmetric,
+        cvBValue,
         style: currentStyle,
         algo,
         seriesStyles: currentSeriesStyles,
       }),
-    [plotType, scaledCycling, scaledGcd, dqdvResults, scaledRate, cv, eis, currentStyle, algo, currentSeriesStyles]
+    [plotType, scaledCycling, scaledGcd, dqdvResults, scaledRate, cv, eis, symmetric, cvBValue, currentStyle, algo, currentSeriesStyles]
   );
 
   // 实时计算电化学指标摘要
@@ -284,11 +317,12 @@ export default function App() {
           rate: scaledRate,
           cv,
           eis,
+          symmetric,
         },
         algo,
         currentSeriesStyles
       ),
-    [plotType, scaledCycling, scaledGcd, dqdvResults, scaledRate, cv, eis, algo, currentSeriesStyles]
+    [plotType, scaledCycling, scaledGcd, dqdvResults, scaledRate, cv, eis, symmetric, algo, currentSeriesStyles]
   );
 
   const handleChangeStyle = useCallback(
@@ -309,6 +343,33 @@ export default function App() {
       }));
     },
     [plotType]
+  );
+
+  const handleChangeReference = useCallback(
+    (ref: ReferenceElectrodeId) => {
+      const knownDefaultLabels = new Set([
+        ...REFERENCE_ELECTRODES.map((r) => r.axisLabel),
+        ...REFERENCE_ELECTRODES.map((r) => getVoltageAxisLabel(r.id, true)),
+        'Voltage (V)',
+      ]);
+      const nextStd = getVoltageAxisLabel(ref, false);
+      const nextSym = getVoltageAxisLabel(ref, true);
+      setAlgo((prev) => ({ ...prev, referenceElectrode: ref }));
+      setStyleByPlot((prev) => {
+        const updateIfDefault = (axisLabel: string, replacement: string) =>
+          knownDefaultLabels.has(axisLabel) ? replacement : axisLabel;
+        return {
+          ...prev,
+          gcd: { ...prev.gcd, yAxis: { ...prev.gcd.yAxis, label: updateIfDefault(prev.gcd.yAxis.label, nextStd) } },
+          dqdv: { ...prev.dqdv, xAxis: { ...prev.dqdv.xAxis, label: updateIfDefault(prev.dqdv.xAxis.label, nextStd) } },
+          cv: { ...prev.cv, xAxis: { ...prev.cv.xAxis, label: updateIfDefault(prev.cv.xAxis.label, nextStd) } },
+          symmetric: { ...prev.symmetric, yAxis: { ...prev.symmetric.yAxis, label: updateIfDefault(prev.symmetric.yAxis.label, nextSym) } },
+        };
+      });
+      const opt = REFERENCE_ELECTRODES.find((r) => r.id === ref);
+      showToast(lang === 'zh' ? `已切换参比电极为 ${opt?.labelZh ?? ref}` : `Reference set to ${opt?.labelEn ?? ref}`);
+    },
+    [lang, showToast]
   );
 
   const handleApplyPalette = useCallback(
@@ -387,6 +448,8 @@ export default function App() {
         setCv((prev) => ({ ...prev, series: reorderArray(prev.series, id, direction) }));
       } else if (plotType === 'eis') {
         setEis((prev) => ({ ...prev, series: reorderArray(prev.series, id, direction) }));
+      } else if (plotType === 'symmetric') {
+        setSymmetric((prev) => ({ ...prev, series: reorderArray(prev.series, id, direction) }));
       } else if (plotType === 'gcd' || plotType === 'dqdv') {
         setGcd((prev) => {
           const idx = prev.cycles.findIndex((c) => `cyc-${c.cycle}` === id);
@@ -426,6 +489,11 @@ export default function App() {
         });
       } else if (plotType === 'eis') {
         setEis((prev) => {
+          const next = prev.series.filter((s) => s.id !== id);
+          return { ...prev, sourceName: next.length === 1 ? next[0].name : `${next.length} files`, series: next };
+        });
+      } else if (plotType === 'symmetric') {
+        setSymmetric((prev) => {
           const next = prev.series.filter((s) => s.id !== id);
           return { ...prev, sourceName: next.length === 1 ? next[0].name : `${next.length} files`, series: next };
         });
@@ -622,6 +690,54 @@ export default function App() {
             })),
           }));
         }
+      } else if (targetPlot === 'symmetric') {
+        const ds = buildSymmetricFromTable(table, mapping, units);
+        if (ds.series[0].points.length === 0) {
+          showToast('未能解析出有效对称电池 V-t 数据行');
+          return;
+        }
+        const incoming = ds.series[0];
+        if (shouldAppend && !symmetric.isDemo && symmetric.series.length > 0) {
+          const nextIdx = symmetric.series.length;
+          setSymmetric((prev) => ({
+            sourceName: `${prev.series.length + 1} files`,
+            isDemo: false,
+            series: [...prev.series, incoming],
+          }));
+          setSeriesStylesByPlot((prev) => ({
+            ...prev,
+            symmetric: [
+              ...prev.symmetric,
+              {
+                id: incoming.id,
+                name: incoming.name,
+                visible: true,
+                color: colors[nextIdx % colors.length],
+                lineStyle: 'solid',
+                lineWidthPt: 0.9,
+                marker: 'none',
+                markerSizePt: 2.0,
+                markerEvery: 1,
+              },
+            ],
+          }));
+        } else {
+          setSymmetric(ds);
+          setSeriesStylesByPlot((prev) => ({
+            ...prev,
+            symmetric: ds.series.map((s, i) => ({
+              id: s.id,
+              name: s.name,
+              visible: true,
+              color: colors[i % colors.length],
+              lineStyle: 'solid',
+              lineWidthPt: 0.9,
+              marker: 'none',
+              markerSizePt: 2.0,
+              markerEvery: 1,
+            })),
+          }));
+        }
       } else if (targetPlot === 'eis') {
         const ds = buildEisFromTable(table, mapping, invertZim, units);
         if (ds.series[0].points.length === 0) {
@@ -686,7 +802,7 @@ export default function App() {
           : `Imported ${table.fileName}`
       );
     },
-    [plotType, styleByPlot, currentStyle, lang, showToast, importMode, algo.electrodeMode, cycling, rate, cv, eis]
+    [plotType, styleByPlot, currentStyle, lang, showToast, importMode, algo.electrodeMode, cycling, rate, cv, eis, symmetric]
   );
 
   const handleFilesSelected = useCallback(
@@ -696,7 +812,8 @@ export default function App() {
       try {
         // 批量解析并收集高置信度文件一次性合并，遇到低置信度文件弹出映射框
         const colors = PALETTES[currentStyle.paletteId].colors;
-        const canMultiAppend = plotType === 'cycling' || plotType === 'rate' || plotType === 'cv' || plotType === 'eis';
+        const canMultiAppend =
+          plotType === 'cycling' || plotType === 'rate' || plotType === 'cv' || plotType === 'eis' || plotType === 'symmetric';
 
         if (!canMultiAppend || files.length === 1) {
           const file = files[0];
@@ -856,6 +973,32 @@ export default function App() {
               );
             }),
           }));
+        } else if (plotType === 'symmetric') {
+          const newSeries = parsedResults.flatMap(
+            (r) => buildSymmetricFromTable(r.table, r.mapping, r.units).series
+          );
+          const keepExisting = importMode === 'append' && !symmetric.isDemo;
+          const combined = keepExisting ? [...symmetric.series, ...newSeries] : newSeries;
+          setSymmetric({ sourceName: `${combined.length} files`, isDemo: false, series: combined });
+          setSeriesStylesByPlot((prev) => ({
+            ...prev,
+            symmetric: combined.map((s, i) => {
+              const old = keepExisting ? prev.symmetric.find((x) => x.id === s.id) : undefined;
+              return (
+                old ?? {
+                  id: s.id,
+                  name: s.name,
+                  visible: true,
+                  color: colors[i % colors.length],
+                  lineStyle: 'solid',
+                  lineWidthPt: 0.9,
+                  marker: 'none',
+                  markerSizePt: 2.0,
+                  markerEvery: 1,
+                }
+              );
+            }),
+          }));
         } else if (plotType === 'eis') {
           const newSeries = parsedResults.flatMap(
             (r) => buildEisFromTable(r.table, r.mapping, r.invertZim, r.units).series
@@ -904,6 +1047,7 @@ export default function App() {
       rate,
       cv,
       eis,
+      symmetric,
       applyTableWithMapping,
       lang,
       showToast,
@@ -1006,46 +1150,54 @@ export default function App() {
       setCycling(ds);
       setSeriesStylesByPlot((p) => ({
         ...p,
-        cycling: buildInitialStyles('cycling', pal, { cycling: ds, gcd, rate, cv, eis }),
+        cycling: buildInitialStyles('cycling', pal, { cycling: ds, gcd, rate, cv, eis, symmetric }),
       }));
     } else if (plotType === 'gcd' || plotType === 'dqdv') {
       const ds = createDemoGcdDataset();
       setGcd(ds);
       setAlgo((prev) => ({ ...prev, selectedCycles: [1, 2, 50, 100, 200] }));
-      const st = buildInitialStyles(plotType, pal, { cycling, gcd: ds, rate, cv, eis });
+      const st = buildInitialStyles(plotType, pal, { cycling, gcd: ds, rate, cv, eis, symmetric });
       setSeriesStylesByPlot((p) => ({ ...p, gcd: st, dqdv: st }));
     } else if (plotType === 'rate') {
       const ds = createDemoRateDataset();
       setRate(ds);
       setSeriesStylesByPlot((p) => ({
         ...p,
-        rate: buildInitialStyles('rate', pal, { cycling, gcd, rate: ds, cv, eis }),
+        rate: buildInitialStyles('rate', pal, { cycling, gcd, rate: ds, cv, eis, symmetric }),
       }));
     } else if (plotType === 'cv') {
       const ds = createDemoCvDataset();
       setCv(ds);
       setSeriesStylesByPlot((p) => ({
         ...p,
-        cv: buildInitialStyles('cv', pal, { cycling, gcd, rate, cv: ds, eis }),
+        cv: buildInitialStyles('cv', pal, { cycling, gcd, rate, cv: ds, eis, symmetric }),
+      }));
+    } else if (plotType === 'symmetric') {
+      const ds = createDemoSymmetricDataset();
+      setSymmetric(ds);
+      setSeriesStylesByPlot((p) => ({
+        ...p,
+        symmetric: buildInitialStyles('symmetric', pal, { cycling, gcd, rate, cv, eis, symmetric: ds }),
       }));
     } else {
       const ds = createDemoEisDataset();
       setEis(ds);
       setSeriesStylesByPlot((p) => ({
         ...p,
-        eis: buildInitialStyles('eis', pal, { cycling, gcd, rate, cv, eis: ds }),
+        eis: buildInitialStyles('eis', pal, { cycling, gcd, rate, cv, eis: ds, symmetric }),
       }));
     }
     showToast(lang === 'zh' ? '已恢复高仿真演示数据' : 'Demo dataset restored');
-  }, [plotType, currentStyle.paletteId, cycling, gcd, rate, cv, eis, lang, showToast]);
+  }, [plotType, currentStyle.paletteId, cycling, gcd, rate, cv, eis, symmetric, lang, showToast]);
 
   const activeSource = useMemo(() => {
     if (plotType === 'cycling') return { name: cycling.sourceName, isDemo: cycling.isDemo };
     if (plotType === 'gcd' || plotType === 'dqdv') return { name: gcd.sourceName, isDemo: gcd.isDemo };
     if (plotType === 'rate') return { name: rate.sourceName, isDemo: rate.isDemo };
     if (plotType === 'cv') return { name: cv.sourceName, isDemo: cv.isDemo };
+    if (plotType === 'symmetric') return { name: symmetric.sourceName, isDemo: symmetric.isDemo };
     return { name: eis.sourceName, isDemo: eis.isDemo };
-  }, [plotType, cycling, gcd, rate, cv, eis]);
+  }, [plotType, cycling, gcd, rate, cv, eis, symmetric]);
 
   const availableCycles = useMemo(() => gcd.cycles.map((c) => c.cycle), [gcd.cycles]);
 
@@ -1098,7 +1250,7 @@ export default function App() {
         onToggleLang={() => setLang((l) => (l === 'zh' ? 'en' : 'zh'))}
         onExportSvg={() => {
           downloadSvg(rendered.svg, `voltplot-${plotType}.svg`);
-          showToast('已导出纯净矢量 SVG');
+          showToast(lang === 'zh' ? '已导出矢量 SVG · 好用欢迎点颗 GitHub Star' : 'SVG exported · Star on GitHub if helpful!');
         }}
         onExportPng={handleExportPng}
         onCopyPng={() => {
@@ -1107,7 +1259,7 @@ export default function App() {
         onExportCsv={() => {
           downloadProcessedCsv(
             plotType,
-            { cycling: scaledCycling, gcd: scaledGcd, dqdvResults, rate: scaledRate, cv, eis },
+            { cycling: scaledCycling, gcd: scaledGcd, dqdvResults, rate: scaledRate, cv, eis, symmetric },
             `voltplot-${plotType}-processed.csv`,
             { seriesStyles: currentSeriesStyles, selectedCycles: algo.selectedCycles }
           );
@@ -1150,6 +1302,7 @@ export default function App() {
         />
 
         <PlotCanvas
+          plotType={plotType}
           rendered={rendered}
           style={currentStyle}
           metrics={metrics}
@@ -1167,6 +1320,7 @@ export default function App() {
           onChangeStyle={handleChangeStyle}
           onApplyPreset={handleApplyPreset}
           onApplyPalette={handleApplyPalette}
+          onChangeReference={handleChangeReference}
           onChangeAlgo={(patch) => setAlgo((prev) => ({ ...prev, ...patch }))}
         />
       </div>

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { SlidersHorizontal, Palette, Compass } from 'lucide-react';
-import { JOURNAL_PRESETS, PALETTES } from '../data/presets';
+import { JOURNAL_PRESETS, PALETTES, REFERENCE_ELECTRODES } from '../data/presets';
 import type {
   AlgoConfig,
   AxisConfig,
@@ -8,6 +8,7 @@ import type {
   PaletteId,
   PlotStyleConfig,
   PlotType,
+  ReferenceElectrodeId,
   UiLang,
 } from '../types/electrochem';
 
@@ -19,6 +20,7 @@ interface RightPanelProps {
   onChangeStyle: (patch: Partial<PlotStyleConfig>) => void;
   onApplyPreset: (id: Exclude<JournalPresetId, 'custom'>) => void;
   onApplyPalette: (id: PaletteId) => void;
+  onChangeReference: (ref: ReferenceElectrodeId) => void;
   onChangeAlgo: (patch: Partial<AlgoConfig>) => void;
 }
 
@@ -32,9 +34,14 @@ export function RightPanel({
   onChangeStyle,
   onApplyPreset,
   onApplyPalette,
+  onChangeReference,
   onChangeAlgo,
 }: RightPanelProps) {
-  const [tab, setTab] = useState<PanelTab>(plotType === 'dqdv' || plotType === 'eis' ? 'algo' : 'style');
+  const [tab, setTab] = useState<PanelTab>(
+    plotType === 'dqdv' || plotType === 'eis' || plotType === 'symmetric' || plotType === 'cv' ? 'algo' : 'style'
+  );
+  const hasVoltageAxis =
+    plotType === 'gcd' || plotType === 'dqdv' || plotType === 'cv' || plotType === 'symmetric';
 
   const updateAxis = (key: 'xAxis' | 'yAxis' | 'y2Axis', patch: Partial<AxisConfig>) => {
     onChangeStyle({
@@ -75,6 +82,26 @@ export function RightPanel({
         {/* === 算法与数据 === */}
         {tab === 'algo' && (
           <div className="space-y-4">
+            {hasVoltageAxis && (
+              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/80 space-y-1.5">
+                <span className="text-[11px] font-semibold text-slate-700 block">
+                  {lang === 'zh' ? '参比电极 / 电池体系' : 'Reference Electrode'}
+                </span>
+                <select
+                  aria-label={lang === 'zh' ? '参比电极' : 'Reference Electrode'}
+                  value={algo.referenceElectrode}
+                  onChange={(e) => onChangeReference(e.target.value as ReferenceElectrodeId)}
+                  className="w-full px-2 py-1.5 rounded-md border border-slate-200 bg-white text-xs outline-none cursor-pointer focus:border-blue-500"
+                >
+                  {REFERENCE_ELECTRODES.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {lang === 'zh' ? r.labelZh : r.labelEn}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             {plotType === 'cycling' && (
               <div className="space-y-2.5">
                 <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
@@ -224,6 +251,68 @@ export function RightPanel({
                   checked={algo.cvShowScanArrow}
                   onChange={(v) => onChangeAlgo({ cvShowScanArrow: v })}
                 />
+                <ToggleRow
+                  label={lang === 'zh' ? '显示动力学 b 值拟合插图' : 'Show b-Value Kinetics Inset'}
+                  checked={algo.cvShowBValueInset}
+                  onChange={(v) => onChangeAlgo({ cvShowBValueInset: v })}
+                />
+                <p className="text-[11px] text-slate-500 bg-slate-50 rounded-lg p-2.5 border border-slate-100 leading-relaxed">
+                  {lang === 'zh'
+                    ? '当存在 ≥3 条不同扫速曲线时，自动对 log(|i_p|) vs. log(v) 做线性回归并标注 b 值与 R²。'
+                    : 'Auto-fits log(|i_p|) vs. log(v) when ≥3 scan rates are visible.'}
+                </p>
+              </div>
+            )}
+
+            {plotType === 'symmetric' && (
+              <div className="space-y-3">
+                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  {lang === 'zh' ? '对称电池双局部放大插图' : 'Symmetric Cell Insets'}
+                </h3>
+                <ToggleRow
+                  label={lang === 'zh' ? '显示 V = 0 水平虚线' : 'Show Zero Voltage Line'}
+                  checked={algo.symShowZeroLine}
+                  onChange={(v) => onChangeAlgo({ symShowZeroLine: v })}
+                />
+                <ToggleRow
+                  label={lang === 'zh' ? '显示顶部并排双放大插图' : 'Show Dual Zoom Insets'}
+                  checked={algo.symShowInsets}
+                  onChange={(v) => onChangeAlgo({ symShowInsets: v })}
+                />
+                {algo.symShowInsets && (
+                  <div className="space-y-2.5 pt-1">
+                    <div className="grid grid-cols-2 gap-2">
+                      <NumberField
+                        label={lang === 'zh' ? '插图1起点 (h)' : 'Inset 1 Start (h)'}
+                        value={algo.symInset1StartH}
+                        min={0}
+                        max={2000}
+                        onChange={(v) => onChangeAlgo({ symInset1StartH: v })}
+                      />
+                      <NumberField
+                        label={lang === 'zh' ? '插图2起点 (h)' : 'Inset 2 Start (h)'}
+                        value={algo.symInset2StartH}
+                        min={0}
+                        max={2000}
+                        onChange={(v) => onChangeAlgo({ symInset2StartH: v })}
+                      />
+                    </div>
+                    <SliderRow
+                      label={lang === 'zh' ? '局部放大窗宽' : 'Zoom Window Width'}
+                      valueLabel={`${algo.symInsetSpanH} h`}
+                      min={2}
+                      max={60}
+                      step={2}
+                      value={algo.symInsetSpanH}
+                      onChange={(v) => onChangeAlgo({ symInsetSpanH: v })}
+                    />
+                  </div>
+                )}
+                <p className="text-[11px] text-slate-500 bg-slate-50 rounded-lg p-2.5 border border-slate-100 leading-relaxed">
+                  {lang === 'zh'
+                    ? '主图保留高频方波上下包络线不失真，顶部双插图用原始未降采样点集展示早期与后期成核/沉积剥离波形。'
+                    : 'Main plot preserves envelope extrema; dual insets render full-resolution waveforms.'}
+                </p>
               </div>
             )}
 
@@ -449,6 +538,25 @@ export function RightPanel({
         {/* === 坐标与标注 === */}
         {tab === 'axes' && (
           <div className="space-y-4">
+            {hasVoltageAxis && (
+              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/80 space-y-1.5">
+                <span className="text-[11px] font-semibold text-slate-700 block">
+                  {lang === 'zh' ? '快捷切换参比电极' : 'Quick Reference Switch'}
+                </span>
+                <select
+                  aria-label={lang === 'zh' ? '参比电极' : 'Reference Electrode'}
+                  value={algo.referenceElectrode}
+                  onChange={(e) => onChangeReference(e.target.value as ReferenceElectrodeId)}
+                  className="w-full px-2 py-1.5 rounded-md border border-slate-200 bg-white text-xs outline-none cursor-pointer focus:border-blue-500"
+                >
+                  {REFERENCE_ELECTRODES.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {lang === 'zh' ? r.labelZh : r.labelEn}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <AxisEditor
               title={lang === 'zh' ? 'X 轴' : 'X Axis'}
               axis={style.xAxis}
